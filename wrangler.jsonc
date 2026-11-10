@@ -12,6 +12,10 @@
 		"binding": "ASSETS",
 		"not_found_handling": "none",
 	},
+	"vars": {
+		"B2_BUCKET": "mailflare-storageosman",
+		"B2_ENDPOINT": "s3.us-east-005.backblazeb2.com"
+	},
 	"images": {
 		"binding": "IMAGES",
 	},
@@ -38,7 +42,10 @@
 		},
 	],
 	"triggers": {
-		"crons": ["0 2 * * *", "*/5 * * * *"],
+		"crons": [
+			"0 2 * * *",
+			"*/5 * * * *"
+		],
 	},
 	"ratelimits": [
 		{
@@ -52,17 +59,25 @@
 		{
 			"name": "DEVICE_LOGIN_RATE_LIMIT",
 			"namespace_id": "1003",
-			"simple": { "limit": 10, "period": 60 },
+			"simple": {
+				"limit": 10,
+				"period": 60
+			},
 		},
 		{
 			"name": "AGENT_RATE_LIMIT",
 			"namespace_id": "1002",
-			"simple": { "limit": 120, "period": 60 },
+			"simple": {
+				"limit": 120,
+				"period": 60
+			},
 		},
 	],
 	"observability": {
 		"enabled": true,
-		"traces": { "enabled": true },
+		"traces": {
+			"enabled": true
+		},
 	},
 	"upload_source_maps": true,
 	"send_email": [
@@ -71,18 +86,15 @@
 			"remote": false,
 		},
 	],
-	"ai": { "binding": "AI", "remote": true },
+	"ai": {
+		"binding": "AI",
+		"remote": true
+	},
 	"d1_databases": [
 		{
 			"binding": "DB",
 			"database_name": "mailflare",
 			"migrations_dir": "drizzle/migrations",
-		},
-	],
-	"r2_buckets": [
-		{
-			"binding": "BUCKET",
-			"bucket_name": "mailflare-raw",
 		},
 	],
 	"queues": {
