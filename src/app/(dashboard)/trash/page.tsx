@@ -1,8 +1,7 @@
 "use client";
 
-import { trashFolderConfig } from "@/components/messages/message-folder-configs";
-import { MessageFolderPage } from "@/components/messages/message-folder-page";
+import { AppPage } from "@/plugins/app-pages";
 
-export default function TrashPage() {
-	return <MessageFolderPage config={trashFolderConfig} />;
+export default function Page(props: Record<string, unknown>) {
+	return <AppPage app="app-email" page="trash" {...props} />;
 }

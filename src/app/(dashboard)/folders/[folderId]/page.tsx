@@ -1,12 +1,7 @@
 "use client";
 
-import { useParams } from "next/navigation";
-import { MessageFolderPage } from "@/components/messages/message-folder-page";
-import { useCustomFolderConfig } from "@/components/messages/use-custom-folder-config";
+import { AppPage } from "@/plugins/app-pages";
 
-export default function CustomFolderPage() {
-	const params = useParams<{ folderId: string }>();
-	const config = useCustomFolderConfig(params.folderId);
-
-	return <MessageFolderPage config={config} />;
+export default function Page(props: Record<string, unknown>) {
+	return <AppPage app="app-email" page="folders/[folderId]" {...props} />;
 }

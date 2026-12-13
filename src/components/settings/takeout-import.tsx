@@ -1,5 +1,6 @@
 "use client";
 
+import { InfoHint } from "@/design-system";
 import type { FormEvent } from "react";
 import { useEffect, useRef, useState } from "react";
 import { Upload } from "@/components/icons";
@@ -70,6 +71,9 @@ export function TakeoutImport() {
 			window.removeEventListener("beforeunload", onBeforeUnload);
 		};
 	}, [running]);
+
+	// Leaving the page must stop the upload loop; progress is saved, so the import can be resumed later.
+	useEffect(() => () => controllerRef.current?.abort(), []);
 
 	function destinationLabel(key: string): string {
 		const [type, ...rest] = key.split(":");
@@ -169,7 +173,7 @@ export function TakeoutImport() {
 					onChange={(event) => setFiles(Array.from(event.target.files ?? []))}
 					className="block w-full rounded-md border border-neutral-200 bg-white px-3 py-1 text-sm shadow-sm shadow-neutral-200/50 file:mr-3 file:rounded-md file:border-0 file:bg-neutral-100 file:px-3 file:py-1.5 file:text-sm file:font-medium"
 				/>
-				<p className="text-xs leading-5 text-neutral-500">{t("importPage.takeoutHint")}</p>
+				<p className="text-xs leading-5 text-neutral-500">{t("importPage.takeoutHint")} <InfoHint text={t("importPage.takeoutHintInfo")} /></p>
 			</div>
 			<div className="grid gap-2 sm:grid-cols-3">
 				<label className="flex items-center gap-2 text-sm text-neutral-700">

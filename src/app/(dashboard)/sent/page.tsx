@@ -1,8 +1,7 @@
 "use client";
 
-import { sentFolderConfig } from "@/components/messages/message-folder-configs";
-import { MessageFolderPage } from "@/components/messages/message-folder-page";
+import { AppPage } from "@/plugins/app-pages";
 
-export default function SentPage() {
-	return <MessageFolderPage config={sentFolderConfig} />;
+export default function Page(props: Record<string, unknown>) {
+	return <AppPage app="app-email" page="sent" {...props} />;
 }

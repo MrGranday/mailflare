@@ -1,22 +1,32 @@
 "use client";
 
+import { ChoicePicker, Preview, SettingRow } from "@/design-system";
 import { useLanguage } from "@/components/language-provider";
 import { Switch } from "@/components/ui/switch";
 import { useTwoColumnReading } from "@/components/messages/use-two-column-reading";
+import { useAutoAdvanceEnabled } from "@/components/messages/use-auto-advance";
 
 export function InboxReadingLayoutSettings() {
 	const { t } = useLanguage();
 	const [twoColumnReading, setTwoColumnReading] = useTwoColumnReading();
+	const [autoAdvance, setAutoAdvance] = useAutoAdvanceEnabled();
 
 	return (
-		<label className="flex items-start gap-3 rounded-xl bg-neutral-50 p-4">
-			<span className="flex-1">
-				<span className="block text-sm font-medium text-neutral-900">{t("settings.reading.title")}</span>
-				<span className="mt-1 block text-sm text-neutral-500">
-					{t("settings.reading.description")}
-				</span>
-			</span>
-			<Switch checked={twoColumnReading} onCheckedChange={setTwoColumnReading} aria-label={t("settings.reading.title")} />
-		</label>
+		<div>
+			<SettingRow label={t("settings.reading.title")} description={t("settings.reading.description")} wide>
+				<ChoicePicker
+					label={t("settings.reading.title")}
+					value={twoColumnReading ? "columns" : "rows"}
+					onChange={(next) => setTwoColumnReading(next === "columns")}
+					options={[
+						{ value: "columns", label: t("settings.reading.columns"), preview: <Preview layout="columns" /> },
+						{ value: "rows", label: t("settings.reading.rows"), preview: <Preview layout="rows" /> },
+					]}
+				/>
+			</SettingRow>
+			<SettingRow label={t("settings.reading.autoAdvanceTitle")} description={t("settings.reading.autoAdvanceDescription")}>
+				<Switch checked={autoAdvance} onCheckedChange={setAutoAdvance} aria-label={t("settings.reading.autoAdvanceTitle")} />
+			</SettingRow>
+		</div>
 	);
 }

@@ -8,6 +8,7 @@ const staticRouteTitles: Array<[string, TranslationKey]> = [
 	["/domains", "admin.nav.domains"],
 	["/routing", "admin.nav.routing"],
 	["/webhooks", "admin.nav.webhooks"],
+	["/plugins", "admin.nav.plugins"],
 	["/spam-filter", "admin.nav.spamFilter"],
 	["/api-keys", "admin.nav.apiKeys"],
 	["/general", "admin.nav.general"],
@@ -21,6 +22,8 @@ const staticRouteTitles: Array<[string, TranslationKey]> = [
 	["/calendar", "account.calendar"],
 	["/booking", "booking.title"],
 	["/drive", "drive.title"],
+	["/contacts", "navigation.contacts"],
+	["/subscriptions", "navigation.subscriptions"],
 	["/compose", "compose.pageTitle"],
 ];
 

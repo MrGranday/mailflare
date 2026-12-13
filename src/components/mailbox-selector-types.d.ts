@@ -12,6 +12,8 @@ export type MailboxSelectorUser = {
 
 export type MailboxSelectorProps = {
 	initialUser?: MailboxSelectorUser;
+	/** Leaves out the apps menu, for a page that already lists the apps. */
+	hideApps?: boolean;
 };
 
 export type AccountAvatarProps = {
@@ -30,4 +32,8 @@ export type MailboxAccountRowProps = {
 	unread: number;
 	avatarUrl?: string;
 	onSelect: () => void;
+};
+
+export type AppsMenuProps = {
+	user: MailboxSelectorUser | null;
 };

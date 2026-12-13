@@ -1,13 +1,17 @@
 "use client";
 
+import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState, type ReactNode } from "react";
+import { confirmDestructive } from "@/components/ui/confirm-dialog";
 import { useLanguage } from "@/components/language-provider";
 import type { TranslationKey } from "@/lib/i18n/types";
 import { requestJson } from "./api";
-import ProviderCard from "./ProviderCard";
+import ProviderSection from "./ProviderSection";
 import ResendDomainSection from "./ResendDomainSection";
 import SesSendingConfig from "./SesSendingConfig";
-import type { Domain, SendingProvider } from "./types";
+import EnvProviderStatus from "./EnvProviderStatus";
+import { canSendByDefault, defaultSendingCopy } from "./platform-utils";
+import type { Domain, DomainPlatform, SendingProvider } from "./types";
 
 type Option = Exclude<SendingProvider, "none">;
 type Present = Record<Option, boolean | null>;
@@ -16,10 +20,12 @@ const OPTIONS: { id: Option; titleKey: TranslationKey; descriptionKey: Translati
 	{ id: "cloudflare", titleKey: "domains.opt.cfEmail", descriptionKey: "domains.opt.cfSendDesc" },
 	{ id: "resend", titleKey: "domains.providerResend", descriptionKey: "domains.opt.resendSendDesc" },
 	{ id: "ses", titleKey: "domains.providerSes", descriptionKey: "domains.opt.sesSendDesc" },
+	{ id: "smtp", titleKey: "domains.providerSmtp", descriptionKey: "domains.opt.smtpServerSendDesc" },
 ];
 
 type Props = {
 	domain: Domain;
+	platform: DomainPlatform;
 	onChange?: (provider: SendingProvider) => void;
 	busy?: boolean;
 	message?: string | null;
@@ -31,11 +37,13 @@ type Props = {
 
 type PresenceResponse = Partial<Present> & { resendStatus?: string | null; sesVerified?: boolean | null };
 
-export default function SendingSetupSection({ domain, onChange, busy, message, cloudflareConfig, cloudflareOk }: Props) {
+export default function SendingSetupSection({ domain, platform, onChange, busy, message, cloudflareConfig, cloudflareOk }: Props) {
 	const { t } = useLanguage();
-	const [present, setPresent] = useState<Present>({ cloudflare: null, resend: null, ses: null });
+	const queryClient = useQueryClient();
+	const [present, setPresent] = useState<Present>({ cloudflare: null, resend: null, ses: null, smtp: null });
 	const [resendStatus, setResendStatus] = useState<string | null>(null);
 	const [sesStatus, setSesStatus] = useState<string | null>(null);
+	const [smtpOk, setSmtpOk] = useState<boolean | null>(null);
 	const [reload, setReload] = useState(0);
 	const [removing, setRemoving] = useState<Option | null>(null);
 	const [error, setError] = useState("");
@@ -45,16 +53,21 @@ export default function SendingSetupSection({ domain, onChange, busy, message, c
 		requestJson<PresenceResponse>(`/api/domains/${domain.id}/sending`, "GET")
 			.then((data) => {
 				if (!active) return;
-				setPresent({ cloudflare: data.cloudflare ?? null, resend: data.resend ?? null, ses: data.ses ?? null });
+				setPresent({ cloudflare: data.cloudflare ?? null, resend: data.resend ?? null, ses: data.ses ?? null, smtp: null });
 				setResendStatus(data.resendStatus ?? null);
 				setSesStatus(data.sesVerified === null || data.sesVerified === undefined ? null : data.sesVerified ? "verified" : "pending");
 			})
-			.catch(() => { if (active) setPresent({ cloudflare: null, resend: null, ses: null }); });
+			.catch(() => { if (active) setPresent({ cloudflare: null, resend: null, ses: null, smtp: null }); });
 		return () => { active = false; };
 	}, [domain.id, domain.sendingProvider, reload]);
 
+	// A status that changed here changes the domain's row too.
+	useEffect(() => {
+		void queryClient.invalidateQueries({ queryKey: ["sending-status", domain.id] });
+	}, [queryClient, domain.id, resendStatus, sesStatus]);
+
 	async function cleanUp(option: Option, title: string) {
-		if (!window.confirm(t("domains.removeSendingConfirm", { title, host: domain.hostname }))) return;
+		if (!await confirmDestructive(t("domains.removeSendingConfirm", { title, host: domain.hostname }))) return;
 		setRemoving(option);
 		setError("");
 		try {
@@ -69,37 +82,39 @@ export default function SendingSetupSection({ domain, onChange, busy, message, c
 	const okFor = (option: Option): boolean | null =>
 		option === "cloudflare" ? cloudflareOk
 		: option === "resend" ? (resendStatus === null ? null : resendStatus === "verified")
+		: option === "smtp" ? smtpOk
 		: (sesStatus === null ? null : sesStatus === "verified");
 
+	const selected = OPTIONS.find((option) => option.id === domain.sendingProvider)?.id;
+	// The default choice is named for this installation, and offered only where it works or is already chosen.
+	const choices = OPTIONS
+		.filter((option) => option.id !== "cloudflare" || selected === "cloudflare" || canSendByDefault(platform))
+		.map((option) => (option.id === "cloudflare" ? { ...option, ...defaultSendingCopy(platform) } : option));
+
 	return (
-		<section className="mt-6">
-			<h2 className="text-base font-semibold text-neutral-900">{t("domains.setupSending")}</h2>
-			<p className="mt-0.5 text-sm text-neutral-500">
-				{domain.sendingProvider === "none" ? t("domains.sendingNone") : t("domains.sendingChoose")}
-			</p>
-			<ul className="mt-3 space-y-2">
-				{OPTIONS.map((option) => {
-					const selected = domain.sendingProvider === option.id;
-					return (
-						<ProviderCard
-							key={option.id}
-							title={t(option.titleKey)}
-							description={t(option.descriptionKey)}
-							ok={selected || present[option.id] ? okFor(option.id) : null}
-							selected={selected}
-							disabled={busy}
-							onToggle={(on) => onChange?.(on ? option.id : "none")}
-							cleanup={{ present: !!present[option.id], busy: removing === option.id, disabled: removing !== null, onClick: () => void cleanUp(option.id, t(option.titleKey)) }}
-						>
-							{option.id === "cloudflare" ? cloudflareConfig
-								: option.id === "resend" ? <ResendDomainSection domainId={domain.id} onStatus={setResendStatus} />
-								: <SesSendingConfig domainId={domain.id} onStatus={setSesStatus} />}
-						</ProviderCard>
-					);
-				})}
-			</ul>
-			{message && <p role="alert" className="mt-2 text-xs text-red-600">{message}</p>}
-			{error && <p role="alert" className="mt-2 text-xs text-red-600">{error}</p>}
-		</section>
+		<ProviderSection<Option>
+			title={t("domains.sendingEmail")}
+			hint={selected ? t("domains.sendingChoose") : t("domains.sendingNoneSelected")}
+			ok={selected ? okFor(selected) : null}
+			value={domain.sendingProvider}
+			options={choices.map((option) => ({ id: option.id, title: t(option.titleKey), description: t(option.descriptionKey) }))}
+			disabled={busy}
+			onChange={(provider) => onChange?.(provider)}
+			error={message || error}
+			key={domain.id}
+			storageKey={`${domain.id}:sending`}
+			cleanups={OPTIONS.filter((option) => option.id !== selected && present[option.id]).map((option) => ({
+				title: t(option.titleKey),
+				busy: removing === option.id,
+				disabled: removing !== null,
+				onClick: () => void cleanUp(option.id, t(option.titleKey)),
+			}))}
+		>
+			{selected === "cloudflare" ? cloudflareConfig
+				: selected === "resend" ? <ResendDomainSection key={domain.id} domainId={domain.id} hostname={domain.hostname} onStatus={setResendStatus} />
+				: selected === "ses" ? <SesSendingConfig key={domain.id} domainId={domain.id} hostname={domain.hostname} onStatus={setSesStatus} />
+				: selected === "smtp" ? <EnvProviderStatus key={domain.id} url={`/api/domains/${domain.id}/smtp-check`} hint={t("domains.smtpServerHint")} onStatus={setSmtpOk} />
+				: null}
+		</ProviderSection>
 	);
 }

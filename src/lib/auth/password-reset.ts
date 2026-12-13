@@ -1,9 +1,10 @@
-import { and, eq, gt, isNull } from "drizzle-orm";
+import { and, eq, gt, isNull, sql } from "drizzle-orm";
 import { getDb } from "@/db";
 import { passwordResetTokens, users } from "@/db/schema";
 import { newId } from "@/lib/ids";
-import { hasPasswordHash, hashPassword } from "@/lib/auth/password";
+import { hashPassword, PASSWORDLESS_PASSWORD_HASH } from "@/lib/auth/password";
 import { deleteUserSessions, hashSessionToken } from "@/lib/auth/session";
+import { bumpSecurityVersion } from "@/lib/auth/webauthn/grants";
 import { getBranding } from "@/lib/branding/service";
 import { sendSystemEmail } from "@/lib/email/system-mail";
 import { createAuditLog } from "@/lib/mailboxes/audit";
@@ -21,8 +22,17 @@ const TOKEN_MINUTES = 30;
 export async function requestPasswordReset(env: CloudflareEnv, email: string, origin: string, t: Translator): Promise<void> {
 	const db = getDb(env);
 	const [user] = await db.select().from(users).where(eq(users.email, email.trim().toLowerCase())).limit(1);
-	// A passkey-only account must not regain password sign-in through email.
-	if (!user || user.disabled || !user.resetEmail || !hasPasswordHash(user.passwordHash)) return;
+	// The response stays uniform for the caller, but the operator needs to know
+	// why no mail went out, so each skip is logged (without the address).
+	if (!user) return;
+	if (user.disabled) {
+		console.warn("Password reset skipped: account is disabled");
+		return;
+	}
+	if (!user.resetEmail) {
+		console.warn("Password reset skipped: account has no recovery email");
+		return;
+	}
 
 	const token = newId("prt");
 	await db.insert(passwordResetTokens).values({
@@ -68,10 +78,10 @@ export async function completePasswordReset(
 			),
 		)
 		.limit(1);
-	if (!row || !hasPasswordHash(row.passwordHash)) return { ok: false, error: "This reset link is invalid or has expired. Request a new one." };
+	if (!row) return { ok: false, error: "This reset link is invalid or has expired. Request a new one." };
 
-	// A password reset never creates a password for a passkey-only account; a
-	// token issued before the password was removed must not become a bypass.
+	// A passkey-only account can set its first password this way, but signing in with
+	// it then also takes a passkey: a recovery mailbox alone must not be enough.
 	const consumed = await db
 		.update(passwordResetTokens)
 		.set({ usedAt: new Date() })
@@ -83,7 +93,10 @@ export async function completePasswordReset(
 	// password change or MFA change cannot be overwritten by this request.
 	const [updated] = await db
 		.update(users)
-		.set({ passwordHash: hashPassword(newPassword) })
+		.set({
+			passwordHash: hashPassword(newPassword),
+			...(row.passwordHash === PASSWORDLESS_PASSWORD_HASH ? { requireSecondFactor: sql`case when ${users.passkeyCount} > 0 then true else ${users.requireSecondFactor} end` } : {}),
+		})
 		.where(and(
 			eq(users.id, row.userId),
 			eq(users.passwordHash, row.passwordHash),
@@ -93,6 +106,7 @@ export async function completePasswordReset(
 		))
 		.returning({ id: users.id });
 	if (!updated) return { ok: false, error: "This reset link is invalid or has expired. Request a new one." };
+	await bumpSecurityVersion(db, row.userId);
 	await deleteUserSessions(env, row.userId);
 	await createAuditLog(env, {
 		actorUserId: row.userId,

@@ -1,23 +1,26 @@
+import { isNodeRuntime } from "@/lib/runtime";
 import { and, eq, isNotNull } from "drizzle-orm";
 import { getDb } from "@/db";
-import { messages, outboundJobs } from "@/db/schema";
+import { conversationNotes, mailboxes, messages, outboundJobs } from "@/db/schema";
 import { newId } from "@/lib/ids";
 import { buildSnippet } from "@/lib/email/parse";
 import { dispatchWebhooks } from "@/lib/email/webhooks";
-import { upsertContactFromAddress } from "@/lib/contacts/service";
+import { upsertContactsFromAddresses } from "@/lib/contacts/service";
 import { getAuthorizedSenderAddress } from "@/lib/email/sender";
-import { getEmailAddressList, joinEmailAddressList, splitEmailAddressList } from "@/lib/email/address";
+import { getEmailAddress, getEmailAddressList, joinEmailAddressList, splitEmailAddressList } from "@/lib/email/address";
 import { formatMessageIdHeader, normalizeMessageId, parseMessageIdList } from "@/lib/email/threading";
 import { createAuditLog } from "@/lib/mailboxes/audit";
-import { loadMessageAttachmentContents, storeMessageAttachments, validateAttachments } from "@/lib/email/attachments";
+import { hydrateOutboundAttachmentContents, loadMessageAttachmentRefs, storeMessageAttachments, validateAttachments } from "@/lib/email/attachments";
 import type { AttachmentContent } from "@/lib/email/attachment-types";
 import { getOutboundAttachmentMaxMb } from "@/lib/email/attachment-policy";
 import { getOutboundProviderConfig, sendThroughProvider } from "@/lib/email/outbound-provider";
-import { prepareCloudflareAttachments } from "@/lib/email/cloud-attachment-utils";
-import { ensureTrackingToken, getTrackingHostForSender } from "@/lib/tracking/open-tracking";
+import { prepareOutboundAttachments } from "@/lib/email/cloud-attachment-utils";
+import { emitAfterDeliver, transformOutgoingHtml } from "@/lib/plugins/host";
+import { sendPluginOptions, type SendPluginOptions } from "@/lib/plugins/send-options";
 import { setFollowUp } from "@/lib/follow-ups/service";
-import { buildTrackingPixelUrl, injectTrackingPixel, resolveTrackingOrigin } from "@/lib/tracking/open-tracking-utils";
 import { getComposePreferences } from "@/lib/compose/preferences";
+import { getMailboxDomainAddresses } from "@/lib/mailboxes/domain-addresses";
+import { assertNoSuppressedRecipients, dropSuppressedRecipients } from "@/lib/deliverability/suppression";
 
 export type SendEmailInput = {
 	userId: string;
@@ -38,15 +41,21 @@ export type SendEmailInput = {
 	threadId?: string | null;
 	mailboxId: string;
 	attachments?: AttachmentContent[];
+	/** The sender's interface language, for text Mailflare adds to the message (such as the large-file note). */
+	locale?: string;
 	/** Future delivery time. Values at or before the current time send immediately. */
 	scheduledAt?: string | Date;
 	/** Hold the send for the user's undo window (via the scheduled queue) so they can cancel it. */
 	undoSend?: boolean;
-	/** Add a read-receipt pixel to the HTML part (the stored Sent copy stays without it). */
+	/** Older form of `pluginOptions.tracking.trackOpens`. */
 	trackOpens?: boolean;
+	/** Options per plugin id; plugins may change only the delivered HTML, never the stored Sent copy. */
+	pluginOptions?: SendPluginOptions;
 	/** Bring the thread back to the inbox after this many days unless a reply arrives. */
 	followUpDays?: number;
 	publicOrigin?: string;
+	/** An automatic reply: its recipient is whoever wrote in, so it earns no "previously emailed" trust. */
+	automatic?: boolean;
 };
 
 /** How long a send started from the composer waits before it is delivered. */
@@ -86,13 +95,8 @@ export async function sendEmail(
 	const db = getDb(env);
 	const sender = await getAuthorizedSenderAddress(env, input);
 	const attachments = input.attachments ?? [];
-	validateAttachments(attachments);
 	const maxAttachmentMb = await getOutboundAttachmentMaxMb(env);
-	const maxAttachmentBytes = maxAttachmentMb * 1_000_000;
-	if (attachments.some((attachment) => attachment.content.byteLength > maxAttachmentBytes) ||
-		attachments.reduce((total, attachment) => total + attachment.content.byteLength, 0) > maxAttachmentBytes) {
-		throw new Error(`Attachments exceed the administrator's ${maxAttachmentMb} MB outgoing limit`);
-	}
+	validateAttachments(attachments, maxAttachmentMb);
 	if (input.subject.length > 998) throw new Error("Subject exceeds Cloudflare's 998-character limit");
 
 	const to = toRecipientList(input.to);
@@ -102,9 +106,9 @@ export async function sendEmail(
 	if (to.length + cc.length + bcc.length > MAX_RECIPIENTS) {
 		throw new Error(`A message can have at most ${MAX_RECIPIENTS} recipients`);
 	}
-	for (const address of [...to, ...cc, ...bcc]) {
-		await upsertContactFromAddress(env, { userId: input.userId, address, source: "outbound" });
-	}
+	// Before anything is stored: a refused send leaves no draft, contact or job behind.
+	await assertNoSuppressedRecipients(env, sender.fromAddr, [...to, ...cc, ...bcc]);
+	if (!input.automatic) await upsertContactsFromAddresses(env, input.userId, [...to, ...cc, ...bcc], "outbound");
 
 	const inReplyTo = normalizeMessageId(input.inReplyTo);
 	const references = Array.isArray(input.references)
@@ -148,8 +152,12 @@ export async function sendEmail(
 		references: references.length ? references.join(" ") : null,
 	});
 	try {
-		const stored = await storeMessageAttachments(env, messageId, attachments);
-		stored.forEach((attachment, index) => { attachments[index].storageId = attachment.id; });
+		const stored = await storeMessageAttachments(env, messageId, attachments, { validate: false });
+		stored.forEach((attachment, index) => {
+			attachments[index].storageId = attachment.id;
+			attachments[index].r2Key = attachment.r2Key;
+			attachments[index].size = attachment.size;
+		});
 	} catch (error) {
 		await db.delete(messages).where(eq(messages.id, messageId));
 		throw error;
@@ -204,26 +212,70 @@ export async function sendEmail(
 }
 
 async function deliverEmail(env: CloudflareEnv, delivery: PreparedDelivery): Promise<void> {
-	const { input, messageId, jobId, from, mailboxId, to, cc, bcc, headers, attachments } = delivery;
+	const { input, messageId, jobId, from, mailboxId, headers, attachments } = delivery;
 	const db = getDb(env);
-	const toAddr = joinEmailAddressList(to);
+	let { to, cc, bcc } = delivery;
+	let accepted = false;
 	try {
-		const provider = await getOutboundProviderConfig(env, from);
-		// Cloudflare's 5 MiB cap forces big files into download links; Resend takes
-		// the attachments directly (the admin's outgoing limit still applies).
-		const prepared = provider.provider === "cloudflare"
-			? await prepareCloudflareAttachments(env, attachments, {
-				subject: input.subject,
-				html: input.html,
-				text: input.text,
-				headers,
-				publicOrigin: input.publicOrigin,
+		// The sender address was validated at queue time; recheck that the mailbox
+		// still owns it before delivery so a disabled or deleted alias — or a
+		// use-all-domains change — cannot still send from it.
+		const [mailbox] = await db
+			.select({
+				id: mailboxes.id,
+				domainId: mailboxes.domainId,
+				localPart: mailboxes.localPart,
+				useAllDomains: mailboxes.useAllDomains,
+				disabled: mailboxes.disabled,
 			})
-			: { attachments, html: input.html, text: input.text };
+			.from(mailboxes)
+			.where(eq(mailboxes.id, mailboxId))
+			.limit(1);
+		const fromAddress = getEmailAddress(from).toLowerCase();
+		if (!mailbox || mailbox.disabled || !(await getMailboxDomainAddresses(db, mailbox)).includes(fromAddress)) {
+			throw new Error("The sender address is no longer available for this mailbox");
+		}
+		// Nor may someone who was disabled or lost access to the mailbox since queueing it.
+		await getAuthorizedSenderAddress(env, { userId: input.userId, mailboxId, from });
+		// Queued sends can outlive the check in sendEmail: an address may have bounced since.
+		const kept = await dropSuppressedRecipients(env, from, { to, cc, bcc });
+		if (kept.dropped.length) {
+			({ to, cc, bcc } = kept);
+			await createAuditLog(env, {
+				actorUserId: input.userId,
+				mailboxId,
+				messageId,
+				action: "email.suppressed_recipients_dropped",
+				metadata: { dropped: kept.dropped.join(", ") },
+			});
+			if (to.length === 0) throw new Error("All recipients are on the suppression list");
+		}
+		const toAddr = joinEmailAddressList(to);
+		const provider = await getOutboundProviderConfig(env, from);
+		// Files past the provider and Gmail-safe encoded budget go out as download cards; the admin's
+		// outgoing limit still applies. Only files that can still be attached are read into memory.
+		const hydrated = await hydrateOutboundAttachmentContents(env, attachments);
+		const prepared = await prepareOutboundAttachments(env, provider.provider, hydrated, {
+			subject: input.subject,
+			html: input.html,
+			text: input.text,
+			headers,
+			publicOrigin: input.publicOrigin,
+			locale: input.locale,
+		});
 		if (prepared.text !== input.text || prepared.html !== input.html) {
 			await db.update(messages).set({ textBody: prepared.text ?? null, htmlBody: prepared.html ?? null }).where(eq(messages.id, messageId));
 		}
-		const html = input.trackOpens && prepared.html ? await withTrackingPixel(env, messageId, from, prepared.html, input.publicOrigin) : prepared.html;
+		const html = await transformOutgoingHtml(env, {
+			messageId,
+			from,
+			to: toAddr,
+			subject: input.subject,
+			html: prepared.html,
+			// The self-hosted server takes the host from whatever the client sent.
+			publicOrigin: isNodeRuntime(env) ? undefined : input.publicOrigin,
+			options: sendPluginOptions(input),
+		});
 		const response = await sendThroughProvider(
 			env,
 			provider,
@@ -239,25 +291,36 @@ async function deliverEmail(env: CloudflareEnv, delivery: PreparedDelivery): Pro
 				attachments: prepared.attachments.map((attachment) => ({
 					filename: attachment.filename,
 					type: attachment.type,
-					content: attachment.content,
+					content: attachment.content!,
 					disposition: attachment.disposition === "inline" && attachment.contentId ? "inline" : "attachment",
 					contentId: attachment.contentId,
 				})),
 			},
 			jobId,
 		);
+		accepted = true;
 
 		// A fresh message starts its own conversation; Cloudflare's Message-ID is what
 		// any reply will name in In-Reply-To, so key the thread by it.
+		const threadId = input.threadId ?? normalizeMessageId(response.messageId) ?? messageId;
 		await db
 			.update(messages)
 			.set({
 				status: "sent",
 				providerMessageId: response.messageId,
-				threadId: input.threadId ?? normalizeMessageId(response.messageId) ?? messageId,
+				threadId,
 			})
 			.where(eq(messages.id, messageId));
+		// Notes taken while the message waited in the queue keyed its conversation by
+		// the message id; move them onto the thread key the send just established.
+		if (threadId !== messageId) {
+			await db
+				.update(conversationNotes)
+				.set({ threadKey: threadId })
+				.where(and(eq(conversationNotes.mailboxId, mailboxId), eq(conversationNotes.threadKey, messageId)));
+		}
 		await db.update(outboundJobs).set({ status: "sent", updatedAt: new Date() }).where(eq(outboundJobs.id, jobId));
+		await emitAfterDeliver(env, { messageId, from, to: toAddr });
 		if (input.followUpDays) {
 			// The message is already out; a reminder that cannot be stored must not fail the send.
 			await setFollowUp(env, { messageId, userId: input.userId, days: input.followUpDays }).catch((error) => console.error("Follow-up reminder skipped", error));
@@ -277,6 +340,12 @@ async function deliverEmail(env: CloudflareEnv, delivery: PreparedDelivery): Pro
 			metadata: { to: toAddr, cc: cc.length ? joinEmailAddressList(cc) : undefined, subject: input.subject },
 		});
 	} catch (err) {
+		if (accepted) {
+			// The provider already took the message. A late bookkeeping error must not mark it failed or
+			// make the caller retry (a queue or JMAP retry would send it twice), so it is only logged.
+			console.error("Post-send bookkeeping failed", err);
+			return;
+		}
 		const error = err instanceof Error ? err.message : "Send failed";
 		await db.update(messages).set({ status: "failed" }).where(eq(messages.id, messageId));
 		await db
@@ -285,23 +354,6 @@ async function deliverEmail(env: CloudflareEnv, delivery: PreparedDelivery): Pro
 			.where(eq(outboundJobs.id, jobId));
 		await dispatchWebhooks(env, input.userId, "message.failed", { messageId, error });
 		throw err;
-	}
-}
-
-/**
- * The sender domain's own pixel host wins over APP_URL so the pixel matches the From domain.
- * A missing origin or an unapplied migration sends the message untracked rather than failing it.
- */
-async function withTrackingPixel(env: CloudflareEnv, messageId: string, from: string, html: string, publicOrigin: string | undefined): Promise<string> {
-	try {
-		const host = await getTrackingHostForSender(env, from);
-		const origin = host ? `https://${host}` : resolveTrackingOrigin(env.APP_URL, publicOrigin);
-		if (!origin) return html;
-		const token = await ensureTrackingToken(env, messageId);
-		return injectTrackingPixel(html, buildTrackingPixelUrl(origin, token));
-	} catch (error) {
-		console.error("Read receipt skipped", error);
-		return html;
 	}
 }
 
@@ -397,7 +449,7 @@ export async function sendScheduledMessageNow(env: CloudflareEnv, messageId: str
 	if (!job) return false;
 	const delivery = deliveryFromJob(job.id, messageId, job.payload);
 	// Load first: a failure here must leave the job queued so the scheduled send can retry.
-	delivery.attachments = await loadMessageAttachmentContents(env, messageId);
+	delivery.attachments = await hydrateOutboundAttachmentContents(env, await loadMessageAttachmentRefs(env, messageId));
 	const claimed = await claimJob(db, job.id);
 	if (!claimed.length) return false;
 	await deliverEmail(env, delivery);
@@ -423,6 +475,8 @@ export async function processOutboundQueue(
 		await enqueueScheduledDelivery(env, delivery, scheduledAt);
 		return;
 	}
+	// Load first: a failure here must leave the job queued so the queue retry can send it.
+	delivery.attachments = await hydrateOutboundAttachmentContents(env, await loadMessageAttachmentRefs(env, payload.messageId));
 	// Claim the job before delivering. Cancelling deletes only a job that is still
 	// "queued", so exactly one of cancel and delivery wins.
 	const claimed = await claimJob(db, payload.jobId, job.scheduledAt);
@@ -433,6 +487,5 @@ export async function processOutboundQueue(
 		if (current?.status === "queued") await processOutboundQueue(env, payload);
 		return;
 	}
-	delivery.attachments = await loadMessageAttachmentContents(env, payload.messageId);
 	await deliverEmail(env, delivery);
 }

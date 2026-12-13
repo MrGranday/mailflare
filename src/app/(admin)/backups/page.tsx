@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
+import { RestoreDialog } from "@/components/backups/restore-dialog";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import {
@@ -42,6 +43,7 @@ import {
   formatBackupSize,
   getStatusClass,
   removeBackup,
+  previewRestore,
   restoreBackup,
   saveBackupSettings,
   startBackup,
@@ -52,7 +54,8 @@ export default function BackupsPage() {
   const queryClient = useQueryClient();
   const restoreInput = useRef<HTMLInputElement | null>(null);
   const savedSettings = useRef<BackupSettings | null>(null);
-  const [settings, setSettings] = useState<BackupSettings | null>(null);
+  // Local edits to the backup settings; until the first edit the loaded settings are shown.
+  const [editedSettings, setSettings] = useState<BackupSettings | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const backups = useQuery({
     queryKey: ["backups"],
@@ -65,12 +68,8 @@ export default function BackupsPage() {
         : false,
   });
 
-  useEffect(() => {
-    if (backups.data?.settings && !settings) {
-      savedSettings.current = backups.data.settings;
-      setSettings(backups.data.settings);
-    }
-  }, [backups.data?.settings, settings]);
+  const settings = editedSettings ?? backups.data?.settings ?? null;
+  const lastSavedSettings = () => savedSettings.current ?? backups.data?.settings ?? null;
 
   const saveSettings = useMutation({
     mutationFn: saveBackupSettings,
@@ -85,7 +84,7 @@ export default function BackupsPage() {
     mutationFn: saveBackupSettings,
     onMutate: (nextSettings) => setSettings(nextSettings),
     onSuccess: (_data, nextSettings) => { savedSettings.current = nextSettings; },
-    onError: () => { if (savedSettings.current) setSettings(savedSettings.current); },
+    onError: () => { const saved = lastSavedSettings(); if (saved) setSettings(saved); },
   });
 
   const runBackup = useMutation({
@@ -99,18 +98,14 @@ export default function BackupsPage() {
   });
 
   const download = useMutation({ mutationFn: downloadBackup });
-  const restore = useMutation({
-    mutationFn: restoreBackup,
-    onSuccess: () => window.location.assign("/login"),
-  });
+  const [restoreFile, setRestoreFile] = useState<File | null>(null);
   const error =
     backups.error ||
     saveSettings.error ||
     autoSaveSettings.error ||
     runBackup.error ||
     deleteBackup.error ||
-    download.error ||
-    restore.error;
+    download.error;
   const configuration = backups.data?.configuration;
   const backupConfigured = configuration?.configured === true;
 
@@ -131,11 +126,10 @@ export default function BackupsPage() {
             type="file"
             accept="application/json,.json"
             className="hidden"
-            onChange={(event) => {
+            onChange={async (event) => {
               const file = event.target.files?.[0];
               event.target.value = "";
-              if (!file || !window.confirm(t("backups.restoreConfirm"))) return;
-              restore.mutate(file);
+              if (file) setRestoreFile(file);
             }}
           />
           <Button onClick={() => runBackup.mutate()} disabled={runBackup.isPending || !backupConfigured}>
@@ -150,9 +144,9 @@ export default function BackupsPage() {
             </DropdownMenu.Trigger>
             <DropdownMenu.Portal>
               <DropdownMenu.Content align="end" sideOffset={6} className="z-50 min-w-48 rounded-lg border border-neutral-200 bg-white p-1 text-sm shadow-lg">
-                <DropdownMenu.Item disabled={restore.isPending} onSelect={() => restoreInput.current?.click()} className="flex cursor-pointer items-center gap-2 rounded-md px-3 py-2 text-neutral-900 outline-none hover:bg-neutral-100 focus:bg-neutral-100 data-[disabled]:pointer-events-none data-[disabled]:opacity-50">
+                <DropdownMenu.Item onSelect={() => restoreInput.current?.click()} className="flex cursor-pointer items-center gap-2 rounded-md px-3 py-2 text-neutral-900 outline-none hover:bg-neutral-100 focus:bg-neutral-100 data-[disabled]:pointer-events-none data-[disabled]:opacity-50">
                   <Upload className="h-4 w-4" />
-                  {restore.isPending ? t("backups.restoring") : t("backups.restore")}
+                  {t("backups.restore")}
                 </DropdownMenu.Item>
                 <DropdownMenu.Item disabled={!settings || autoSaveSettings.isPending} onSelect={() => setSettingsOpen(true)} className="flex cursor-pointer items-center gap-2 rounded-md px-3 py-2 text-neutral-900 outline-none hover:bg-neutral-100 focus:bg-neutral-100 data-[disabled]:pointer-events-none data-[disabled]:opacity-50">
                   <Settings className="h-4 w-4" />
@@ -163,6 +157,8 @@ export default function BackupsPage() {
           </DropdownMenu.Root>
         </div>
       </div>
+
+      {restoreFile ? <RestoreDialog file={restoreFile} preview={previewRestore} restore={restoreBackup} onClose={() => setRestoreFile(null)} /> : null}
 
       <Dialog open={settingsOpen} onOpenChange={setSettingsOpen}>
         <DialogContent className="max-h-[calc(100vh-4rem)] overflow-y-auto">
@@ -333,7 +329,7 @@ export default function BackupsPage() {
                           }
                           onBlur={(event) => {
                             if (event.currentTarget.checkValidity()) autoSaveSettings.mutate(settings);
-                            else setSettings({ ...settings, scheduleValue: savedSettings.current?.scheduleValue ?? 1 });
+                            else setSettings({ ...settings, scheduleValue: lastSavedSettings()?.scheduleValue ?? 1 });
                           }}
                         />
                       </div>
@@ -377,7 +373,7 @@ export default function BackupsPage() {
                           }
                           onBlur={(event) => {
                             if (event.currentTarget.checkValidity()) autoSaveSettings.mutate(settings);
-                            else setSettings({ ...settings, retentionDays: savedSettings.current?.retentionDays ?? 30 });
+                            else setSettings({ ...settings, retentionDays: lastSavedSettings()?.retentionDays ?? 30 });
                           }}
                         />
                         <span className="text-sm text-neutral-500 absolute z-10 right-6">{t("backups.days")}</span>

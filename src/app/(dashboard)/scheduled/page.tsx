@@ -1,8 +1,7 @@
 "use client";
 
-import { scheduledFolderConfig } from "@/components/messages/message-folder-configs";
-import { MessageFolderPage } from "@/components/messages/message-folder-page";
+import { AppPage } from "@/plugins/app-pages";
 
-export default function ScheduledPage() {
-	return <MessageFolderPage config={scheduledFolderConfig} />;
+export default function Page(props: Record<string, unknown>) {
+	return <AppPage app="app-email" page="scheduled" {...props} />;
 }

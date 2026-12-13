@@ -10,17 +10,17 @@ import { hasValidSessionMutationOrigin } from "@/lib/auth/origin";
 import { getDomainForUser } from "@/lib/domains/service";
 import { adoptCloudflareZone } from "@/lib/domains/adopt-zone";
 import { isManualZone } from "@/lib/domains/provision";
+import { clearProviderStates, readProviderState } from "@/lib/domains/provider-state";
+import { getPlatformMailer } from "@/lib/domains/platform";
 import { findCloudflareSending, removeCloudflareSending } from "@/lib/domains/cloudflare-sending";
-import { getAwsConfig } from "@/lib/aws/config";
-import { getSesIdentity } from "@/lib/aws/ses";
-import { removeSesSending } from "@/lib/aws/ses-sending";
-import { getResendDomainStatus, removeResendConfig } from "@/lib/domains/resend-domain";
+import { connectorQuery, mailConnector } from "@/lib/mail-connectors/registry";
 import { setupDomainDnsRecord } from "@/lib/domains/dns-setup";
 import { MxConflictError } from "@/lib/domains/receiving-dns";
+import { mtaStsBlockedResponse } from "@/lib/deliverability/mta-sts-block-response";
 
 type Params = { params: Promise<{ id: string }> };
 
-const schema = z.object({ provider: z.enum(["none", "cloudflare", "resend", "ses"]), replaceMx: z.boolean().optional() });
+const schema = z.object({ provider: z.enum(["none", "cloudflare", "resend", "ses", "smtp"]), replaceMx: z.boolean().optional() });
 
 /**
  * Chooses what sends mail for this domain. Receiving is unaffected, except that
@@ -39,7 +39,10 @@ export async function PUT(request: Request, { params }: Params) {
 	if (!parsed.success) return NextResponse.json({ error: "Unknown sending provider" }, { status: 400 });
 	const { provider, replaceMx } = parsed.data;
 
-	if (provider === "cloudflare" && isManualZone(domain.zoneId)) {
+	// With `SMTP_URL` the "cloudflare" choice sends over SMTP, so the zone needs nothing from Cloudflare.
+	const viaCloudflare = provider === "cloudflare" && getPlatformMailer(env) !== "smtp";
+
+	if (viaCloudflare && isManualZone(domain.zoneId)) {
 		// DNS was skipped when the domain was added: attach the real zone before enabling.
 		try { domain = await adoptCloudflareZone(env, domain); }
 		catch (error) { return NextResponse.json({ error: error instanceof Error ? error.message : "Could not find the Cloudflare zone" }, { status: 502 }); }
@@ -51,11 +54,13 @@ export async function PUT(request: Request, { params }: Params) {
 		.where(eq(domains.id, domain.id));
 
 	let warning: string | undefined;
-	if (provider === "cloudflare" && !isManualZone(domain.zoneId)) {
+	if (viaCloudflare && !isManualZone(domain.zoneId)) {
 		// Enable the zone's sending subdomain right away; failure is reported but the
 		// choice is kept so the setup buttons on the domain page can finish the job.
 		try { await setupDomainDnsRecord(env, { ...domain, sendingProvider: provider }, "dkim", { replaceMx }); }
 		catch (error) {
+			const blocked = await mtaStsBlockedResponse(error);
+			if (blocked) return blocked;
 			if (error instanceof MxConflictError) return NextResponse.json({ error: error.message, code: error.code, records: error.records }, { status: 409 });
 			warning = error instanceof Error ? error.message : "Could not enable Cloudflare sending";
 		}
@@ -73,20 +78,14 @@ export async function GET(request: Request, { params }: Params) {
 	if (!domain) return NextResponse.json({ error: "Not found" }, { status: 404 });
 	const [cloudflare, resendStatus, ses] = await Promise.all([
 		findCloudflareSending(env, domain),
-		getResendDomainStatus(env, domain),
-		sesSendingStatus(env, domain.hostname),
+		readProviderState(env, domain, "resend-status", () => connectorQuery<string | null>(env, "resend", "domainStatus", null, domain)),
+		readProviderState(env, domain, "ses-identity", () => connectorQuery<{ registered: boolean; verified: boolean } | null>(env, "ses", "identity", null, domain)),
 	]);
 	const resend = resendStatus === null ? null : resendStatus !== "not_registered";
 	return NextResponse.json({ cloudflare: !!cloudflare, resend, resendStatus, ses: ses === null ? null : ses.registered, sesVerified: ses?.verified ?? null }, { headers: { "Cache-Control": "no-store" } });
 }
 
-async function sesSendingStatus(env: CloudflareEnv, hostname: string) {
-	const config = await getAwsConfig(env);
-	if (!config) return null;
-	try { return await getSesIdentity(config, hostname); } catch { return null; }
-}
-
-const removeSchema = z.object({ target: z.enum(["cloudflare", "resend", "ses"]) });
+const removeSchema = z.object({ target: z.enum(["cloudflare", "resend", "ses", "smtp"]) });
 
 /** Removes the config of a provider this domain is not using. */
 export async function DELETE(request: Request, { params }: Params) {
@@ -104,10 +103,15 @@ export async function DELETE(request: Request, { params }: Params) {
 	}
 	try {
 		if (parsed.data.target === "cloudflare") await removeCloudflareSending(env, domain);
-		else if (parsed.data.target === "resend") await removeResendConfig(env, domain);
-		else await removeSesSending(env, domain);
+		else {
+			const { connector, host } = mailConnector(env, parsed.data.target);
+			await connector.sending.remove(host, domain);
+		}
 		return NextResponse.json({ ok: true });
 	} catch (error) {
 		return NextResponse.json({ error: error instanceof Error ? error.message : "Could not remove configuration" }, { status: 502 });
+	} finally {
+		// A failed removal may still have changed something.
+		await clearProviderStates(env, domain.id);
 	}
 }

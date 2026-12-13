@@ -1,8 +1,7 @@
 "use client";
 
-import { spamFolderConfig } from "@/components/messages/message-folder-configs";
-import { MessageFolderPage } from "@/components/messages/message-folder-page";
+import { AppPage } from "@/plugins/app-pages";
 
-export default function SpamPage() {
-	return <MessageFolderPage config={spamFolderConfig} />;
+export default function Page(props: Record<string, unknown>) {
+	return <AppPage app="app-email" page="spam" {...props} />;
 }

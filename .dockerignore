@@ -15,3 +15,5 @@ coverage
 !.env.docker.example
 docs/screenshots
 docs/demo.mp4
+src/pages
+external

@@ -1,10 +1,10 @@
 import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import { getEnv } from "@/lib/cloudflare";
+import { isSameOriginRequest } from "@/lib/auth/origin";
 import {
 	ACCOUNTS_COOKIE,
 	cookieOptions,
-	isSameOrigin,
 	parseAccountTokens,
 	resolveAccounts,
 	serializeAccountTokens,
@@ -18,7 +18,7 @@ import { SESSION_COOKIE } from "@/lib/auth/session";
  * in its bearer header, exactly as it does after a normal login.
  */
 export async function POST(request: Request) {
-	if (!isSameOrigin(request)) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+	if (!isSameOriginRequest(request)) return NextResponse.json({ error: "Forbidden" }, { status: 403 });
 	const env = getEnv();
 	const body = (await request.json().catch(() => null)) as { userId?: unknown } | null;
 	const userId = typeof body?.userId === "string" ? body.userId : "";
@@ -27,7 +27,7 @@ export async function POST(request: Request) {
 	const target = accounts.find((account) => account.userId === userId);
 	if (!target) return NextResponse.json({ error: "Sign in again to use this account" }, { status: 401 });
 
-	const response = NextResponse.json({ ok: true, token: target.token, redirect: "/inbox" });
+	const response = NextResponse.json({ ok: true, token: target.token, redirect: "/" });
 	response.headers.set("Cache-Control", "no-store");
 	response.cookies.set(SESSION_COOKIE, target.token, cookieOptions());
 	// Prune dead entries while we are here.

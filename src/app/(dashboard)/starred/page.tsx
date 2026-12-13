@@ -1,8 +1,7 @@
 "use client";
 
-import { MessageFolderPage } from "@/components/messages/message-folder-page";
-import { starredFolderConfig } from "@/components/messages/message-folder-configs";
+import { AppPage } from "@/plugins/app-pages";
 
-export default function StarredPage() {
-	return <MessageFolderPage config={starredFolderConfig} />;
+export default function Page(props: Record<string, unknown>) {
+	return <AppPage app="app-email" page="starred" {...props} />;
 }

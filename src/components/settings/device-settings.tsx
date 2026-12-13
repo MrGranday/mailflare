@@ -1,6 +1,8 @@
 "use client";
 
+import { Skeleton } from "@/components/ui/skeleton";
 import { useEffect, useState } from "react";
+import { confirmDestructive } from "@/components/ui/confirm-dialog";
 import { Bell, Smartphone } from "@/components/icons";
 import { useLanguage } from "@/components/language-provider";
 import { Button } from "@/components/ui/button";
@@ -24,7 +26,7 @@ export function DeviceSettings() {
 	}, [t]);
 
 	async function remove(device: MobileDevice) {
-		if (!window.confirm(t("devices.signOutConfirm", { name: device.name }))) return;
+		if (!await confirmDestructive(t("devices.signOutConfirm", { name: device.name }))) return;
 		setBusy(device.id);
 		try {
 			await signOutDevice(device.id);
@@ -36,15 +38,15 @@ export function DeviceSettings() {
 		}
 	}
 
-	if (!devices) return <p className="text-sm text-neutral-500">{error ?? t("devices.loading")}</p>;
+	if (!devices) return error ? <p className="text-sm text-neutral-500">{error}</p> : <Skeleton className="h-16 w-full rounded-2xl" />;
 	if (devices.length === 0) return <p className="text-sm text-neutral-500">{t("devices.empty")}</p>;
 
 	return (
 		<div className="space-y-3">
 			{error ? <p className="text-sm text-red-600">{error}</p> : null}
-			<ul className="divide-y divide-neutral-100 rounded-2xl bg-neutral-50">
+			<ul className="divide-y divide-line-subtle border-y border-line-subtle">
 				{devices.map((device) => (
-					<li key={device.id} className="flex items-center gap-3 p-4">
+					<li key={device.id} className="flex items-center gap-3 py-3">
 						<Smartphone className="h-5 w-5 shrink-0 text-neutral-500" />
 						<div className="min-w-0 flex-1">
 							<p className="flex items-center gap-2 truncate text-sm font-medium text-neutral-900">

@@ -1,12 +1,15 @@
 "use client";
 
+import { cn } from "@/lib/utils";
+import { useSettingsHeaderClass } from "@/components/settings/settings-heading";
 import { mobilePrimaryActionClass } from "@/components/page-header-utils";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Plus } from "@/components/icons";
 import { useLanguage } from "@/components/language-provider";
+import { useSettingsModal } from "@/components/settings/settings-modal-context";
 import { Button } from "@/components/ui/button";
 import {
 	Dialog,
@@ -36,10 +39,13 @@ const STATUS_STYLES = {
 };
 
 export default function MailboxesPage() {
+	const headerClass = useSettingsHeaderClass();
 	const { t } = useLanguage();
 	const qc = useQueryClient();
 	const router = useRouter();
-	const base = getMailboxesBase(usePathname());
+	const settingsModal = useSettingsModal();
+	const routeBase = getMailboxesBase(usePathname());
+	const base = settingsModal?.mailboxesBase ?? routeBase;
 	const [displayName, setDisplayName] = useState("");
 	const [localPart, setLocalPart] = useState("");
 	const [domainId, setDomainId] = useState("");
@@ -55,11 +61,17 @@ export default function MailboxesPage() {
 		},
 	});
 
-	useEffect(() => {
-		if (!createOpen) return;
-		setDisplayName((currentName) => currentName || account.data?.user?.name?.trim() || "");
-		setOwnerUserId((currentId) => currentId || account.data?.user?.id || "");
-	}, [account.data?.user?.id, account.data?.user?.name, createOpen]);
+	// Prefill empty create fields with the signed-in account when the dialog opens or the account loads.
+	const accountUserId = account.data?.user?.id;
+	const accountUserName = account.data?.user?.name;
+	const [prefilledFor, setPrefilledFor] = useState({ accountUserId, accountUserName, createOpen });
+	if (prefilledFor.accountUserId !== accountUserId || prefilledFor.accountUserName !== accountUserName || prefilledFor.createOpen !== createOpen) {
+		setPrefilledFor({ accountUserId, accountUserName, createOpen });
+		if (createOpen) {
+			setDisplayName(displayName || accountUserName?.trim() || "");
+			setOwnerUserId(ownerUserId || accountUserId || "");
+		}
+	}
 
 	const accounts = useQuery({
 		queryKey: ["accounts", "mailbox-owners"],
@@ -87,13 +99,16 @@ export default function MailboxesPage() {
 		},
 	});
 
+	// The domain list puts the primary domain first, so it is the preselected one.
+	const selectedDomainId = domainId || (domains.data?.domains?.[0]?.id ?? "");
+
 	const create = useMutation({
 		mutationFn: async () => {
 			const res = await authFetch("/api/mailboxes", {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
 				body: JSON.stringify({
-					domainId,
+					domainId: selectedDomainId,
 					...(mailboxType === "personal" ? { ownerUserId } : {}),
 					localPart,
 					displayName: displayName.trim(),
@@ -132,8 +147,8 @@ export default function MailboxesPage() {
 
 	return (
 		<div className="space-y-6">
-			<div className="flex items-center justify-between gap-4">
-				<h1 className="text-2xl md:text-3xl font-medium">{t("mailboxes.title")}</h1>
+			<div className={cn("flex items-center justify-end gap-4", headerClass)}>
+				<h1 className={settingsModal ? "mr-auto text-xl font-semibold text-fg" : "mr-auto text-2xl md:text-3xl font-medium"}>{t("mailboxes.title")}</h1>
 				<Dialog open={createOpen} onOpenChange={setCreateOpen}>
 					<DialogTrigger asChild>
 						<Button className={mobilePrimaryActionClass}>
@@ -154,7 +169,8 @@ export default function MailboxesPage() {
 										id="mailbox-type"
 										value={mailboxType}
 										onChange={(event) => setMailboxType(event.target.value as "personal" | "shared")}
-										className="flex h-10 w-full rounded-md border border-neutral-200 bg-white px-3 text-sm shadow-sm shadow-neutral-200/50 focus-visible:border-blue-600 focus-visible:outline-none"
+										containerClassName="flex w-full rounded-none border-0 p-0"
+										className="h-10 rounded-md border border-neutral-200 bg-white px-3 text-sm shadow-sm shadow-neutral-200/50 focus-visible:border-blue-600"
 									>
 										<option value="personal">{t("mailboxes.personalInbox")}</option>
 										<option value="shared">{t("mailboxes.sharedInbox")}</option>
@@ -172,7 +188,8 @@ export default function MailboxesPage() {
 										setOwnerUserId(event.target.value);
 										if (owner) setDisplayName(owner.name);
 									}}
-									className="flex h-10 w-full rounded-md border border-neutral-200 bg-white px-3 text-sm shadow-sm shadow-neutral-200/50 focus-visible:border-blue-600 focus-visible:outline-none"
+									containerClassName="flex w-full rounded-none border-0 p-0"
+										className="h-10 rounded-md border border-neutral-200 bg-white px-3 text-sm shadow-sm shadow-neutral-200/50 focus-visible:border-blue-600"
 								>
 									{mailboxOwners.map((owner) => (
 										<option key={owner.id} value={owner.id}>
@@ -208,8 +225,9 @@ export default function MailboxesPage() {
 									<span className="flex items-center text-sm text-neutral-500">@</span>
 									<Select
 										aria-label={t("accounts.domain")}
-										className="min-w-0 max-w-[55%] bg-transparent px-3 text-sm text-neutral-700 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
-										value={domainId}
+										containerClassName="max-w-[55%] rounded-none border-0 p-0"
+						className="h-full rounded-none border-0 bg-transparent px-3 text-sm text-neutral-700 shadow-none"
+										value={selectedDomainId}
 										onChange={(event) => setDomainId(event.target.value)}
 									>
 										<option value="">{t("accounts.selectDomain")}</option>
@@ -226,7 +244,7 @@ export default function MailboxesPage() {
 							)}
 							<Button
 								onClick={() => create.mutate()}
-								disabled={(mailboxType === "personal" && !ownerUserId) || !displayName.trim() || !domainId || !localPart || create.isPending}
+								disabled={(mailboxType === "personal" && !ownerUserId) || !displayName.trim() || !selectedDomainId || !localPart || create.isPending}
 							>
 								{create.isPending ? t("accounts.creating") : t("mailboxes.createButton")}
 							</Button>
@@ -244,11 +262,11 @@ export default function MailboxesPage() {
 					<SectionRowSkeleton />
 				)}
 				{!mailboxes.isLoading && (mailboxes.data?.mailboxes ?? []).length === 0 && (
-					<p className="rounded-2xl bg-white px-5 py-4 text-sm text-neutral-500">
+					<p className={cn("text-sm text-neutral-500", !settingsModal && "rounded-2xl bg-white px-5 py-4")}>
 						{t("mailboxes.none")}
 					</p>
 				)}
-				<List>
+				<List className={cn(settingsModal && "gap-0 divide-y divide-line-subtle [&>*]:rounded-none! [&>*]:px-0")}>
 					<div className={`${COLUMNS} bg-white px-5 py-3 text-xs font-medium uppercase text-neutral-500`}>
 						<span className="w-10" />
 						<span>{t("common.name")}</span>

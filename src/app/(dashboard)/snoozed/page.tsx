@@ -1,8 +1,7 @@
 "use client";
 
-import { MessageFolderPage } from "@/components/messages/message-folder-page";
-import { snoozedFolderConfig } from "@/components/messages/message-folder-configs";
+import { AppPage } from "@/plugins/app-pages";
 
-export default function SnoozedPage() {
-	return <MessageFolderPage config={snoozedFolderConfig} />;
+export default function Page(props: Record<string, unknown>) {
+	return <AppPage app="app-email" page="snoozed" {...props} />;
 }

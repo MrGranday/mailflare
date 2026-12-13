@@ -9,7 +9,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const bundleDirectory = mkdtempSync(join(root, "node_modules", "mailflare-read-tracking-bundle-"));
 await build({
 	stdin: {
-		contents: `export * from "./src/lib/tracking/open-tracking-utils.ts";`,
+		contents: `export * from "./packages/plugin-tracking/src/pixel-utils.ts";`,
 		resolveDir: root,
 		sourcefile: "read-tracking-test-entry.ts",
 	},
@@ -40,7 +40,8 @@ test("tokens are URL-safe and round-trip through the pixel path", () => {
 
 test("APP_URL wins over the request origin and non-HTTP origins are refused", () => {
 	assert.equal(tracking.resolveTrackingOrigin("https://mail.example.com/app", "http://localhost:3000"), "https://mail.example.com");
-	assert.equal(tracking.resolveTrackingOrigin(undefined, "http://localhost:3000"), "http://localhost:3000");
+	assert.equal(tracking.resolveTrackingOrigin(undefined, "http://localhost:3000"), null);
+	assert.equal(tracking.resolveTrackingOrigin(undefined, "https://mail.example.com/x"), "https://mail.example.com");
 	assert.equal(tracking.resolveTrackingOrigin("ftp://x", undefined), null);
 	assert.equal(tracking.resolveTrackingOrigin(" ", undefined), null);
 });

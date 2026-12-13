@@ -18,7 +18,7 @@ await build({
 			`export { extractSenderIp, isLookalikeDomain, registrableDomain } from "./src/lib/spam/domain-utils";`,
 			`export { ExternalSpamIntelligenceProvider } from "./src/lib/spam/providers/external";`,
 			`export { readSesTrace } from "./src/lib/email/provider-trace";`,
-			`export { parseSesNotification } from "./src/lib/aws/ses-notification";`,
+			`export { parseSesNotification } from "./packages/plugin-email-ses/src/notification";`,
 			`export { getSpamIntelligenceConfig } from "./src/lib/spam/settings";`,
 			`export { formatBrandLines, parseBrandLines } from "./src/app/(admin)/spam-filter/utils";`,
 		].join("\n"),
@@ -181,4 +181,11 @@ test("without keys only the domain age is checked, and failures add no signal", 
 	const disabled = new spam.ExternalSpamIntelligenceProvider({ domainAge: false }, undefined, fetcher);
 	assert.deepEqual(await disabled.check({ senderDomain: "other.example", urlDomains: ["a.example"], fingerprint: "f" }), []);
 	assert.equal(calls.length, 1);
+});
+
+test("display names containing escaped quotes or angle brackets are still analysed", () => {
+	const ids = (signals) => signals.map((signal) => signal.id);
+	const known = ["northwind.email"];
+	assert.deepEqual(ids(spam.analyzeImpersonation('"PayPal \\"Support\\"" <x@evil.test>', known)), ["brand_display_name"]);
+	assert.deepEqual(ids(spam.analyzeImpersonation('"John <ceo@northwind.email>" <x@evil.test>', known)), ["address_in_display_name"]);
 });
